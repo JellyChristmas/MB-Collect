@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MB Collect</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f1b2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MB Collect">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root {
+    --bg: #1f1b2e; --card: #2b2640; --text: #f3eefb; --muted: #a79fc0;
+    --accent: #f4a6b8; --owned: #6fd3a0; --wanted: #ffc866; --line: #3a3453;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg);
+    padding: calc(env(safe-area-inset-top) + 10px) 12px 8px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  .search { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); font-size: 16px; }
+  .search:focus { outline: 2px solid var(--accent); }
+  .chips { display: flex; gap: 8px; margin-top: 8px; overflow-x: auto; padding-bottom: 2px; }
+  .chip { flex: none; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
+    background: transparent; color: var(--muted); font-size: 14px; }
+  .chip.on { background: var(--accent); color: #1f1b2e; border-color: var(--accent); font-weight: 600; }
+  .stats { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+  main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 24px); }
+  .group { margin: 4px 0 18px; }
+  .group h2 { font-size: 15px; margin: 6px 2px 8px; display: flex; justify-content: space-between; align-items: baseline; }
+  .group h2 span { font-weight: 400; font-size: 13px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .card { background: var(--card); border-radius: 14px; overflow: hidden; border: 2px solid transparent;
+    padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+  .card.owned { border-color: var(--owned); }
+  .card.wanted { border-color: var(--wanted); }
+  .pic { position: relative; aspect-ratio: 1 / 1; background: #fff1; display: grid; place-items: center; }
+  .pic img { width: 100%; height: 100%; object-fit: contain; }
+  .card:not(.owned) .pic img { opacity: .55; filter: grayscale(.6); }
+  .pic .noimg { color: var(--muted); font-size: 13px; }
+  .badge { position: absolute; top: 6px; left: 6px; font-size: 11px; font-weight: 700; padding: 3px 8px;
+    border-radius: 999px; background: var(--accent); color: #1f1b2e; }
+  .state { position: absolute; top: 6px; right: 6px; font-size: 11px; font-weight: 700; padding: 3px 8px;
+    border-radius: 999px; }
+  .state.owned { background: var(--owned); color: #0d2a1b; }
+  .state.wanted { background: var(--wanted); color: #3a2a00; }
+  .info { padding: 8px 10px 10px; }
+  .info b { display: block; font-size: 15px; }
+  .info small { color: var(--muted); font-size: 12px; }
+  .msg { text-align: center; color: var(--muted); padding: 40px 16px; }
+  dialog { border: 0; border-radius: 18px 18px 0 0; background: var(--card); color: var(--text);
+    padding: 18px 16px calc(env(safe-area-inset-bottom) + 18px); width: 100%; max-width: 520px;
+    margin: auto auto 0; }
+  dialog::backdrop { background: #000a; }
+  dialog h3 { margin: 0; } dialog p { margin: 2px 0 14px; color: var(--muted); font-size: 14px; }
+  .actions { display: grid; gap: 8px; }
+  .actions button { padding: 13px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg);
+    color: var(--text); font-size: 16px; }
+  .actions .primary { background: var(--owned); color: #0d2a1b; border: 0; font-weight: 700; }
+  .actions .warn { background: var(--wanted); color: #3a2a00; border: 0; font-weight: 700; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MB Collect</h1>
+  <input id="q" class="search" type="search" placeholder="Search a figure or a collection" autocomplete="off">
+  <div class="chips" id="chips">
+    <button class="chip on" data-f="all">All</button>
+    <button class="chip" data-f="owned">Owned</button>
+    <button class="chip" data-f="missing">Missing</button>
+    <button class="chip" data-f="wanted">Wanted</button>
+    <button class="chip" data-f="secret">Secrets</button>
+  </div>
+  <p class="stats" id="stats"></p>
+</header>
+<main id="main"><div class="msg">Loading…</div></main>
+
+<dialog id="sheet">
+  <h3 id="sheetName"></h3>
+  <p id="sheetSub"></p>
+  <div class="actions">
+    <button class="primary" data-a="owned">I own this</button>
+    <button class="warn" data-a="wanted">I want this</button>
+    <button data-a="none">Not collected</button>
+    <button data-a="close">Close</button>
+  </div>
+</dialog>
+
+<script src="config.js"></script>
+<script>
+const { SUPABASE_URL, SUPABASE_ANON_KEY } = window.APP_CONFIG;
+const HEAD = { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY };
+const img = p => p ? `${SUPABASE_URL}/storage/v1/object/public/figure-images/${p}` : '';
+const CACHE_KEY = 'mbcollect_rows_v1';
+
+let rows = [], filter = 'all', query = '', current = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function load() {
+  try {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/figure_search?select=*&order=collection_name.asc,sort_order.asc`, { headers: HEAD });
+    if (!r.ok) throw new Error(r.status);
+    rows = await r.json();
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(rows)); } catch {}
+  } catch (e) {
+    try { rows = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { rows = []; }
+    if (!rows.length) { $('main').innerHTML = '<div class="msg">Could not load your collection. Check your connection and the keys in config.js.</div>'; return; }
+  }
+  render();
+}
+
+function visible() {
+  const q = query.trim().toLowerCase();
+  return rows.filter(r => {
+    if (q && !(r.figure_name.toLowerCase().includes(q) || r.collection_name.toLowerCase().includes(q))) return false;
+    if (filter === 'owned') return r.status === 'owned';
+    if (filter === 'missing') return r.status !== 'owned';
+    if (filter === 'wanted') return r.status === 'wanted';
+    if (filter === 'secret') return r.is_secret;
+    return true;
+  });
+}
+
+function render() {
+  const list = visible();
+  const owned = rows.filter(r => r.status === 'owned').length;
+  $('stats').textContent = `${owned} of ${rows.length} figures owned`;
+  if (!list.length) { $('main').innerHTML = '<div class="msg">No figures match.</div>'; return; }
+  const groups = new Map();
+  for (const r of list) { if (!groups.has(r.collection_name)) groups.set(r.collection_name, []); groups.get(r.collection_name).push(r); }
+  let html = '';
+  for (const [name, items] of groups) {
+    const all = rows.filter(r => r.collection_name === name);
+    const have = all.filter(r => r.status === 'owned').length;
+    html += `<section class="group"><h2>${esc(name)} <span>${have} / ${all.length}</span></h2><div class="grid">`;
+    for (const r of items) {
+      const st = r.status === 'owned' ? 'owned' : r.status === 'wanted' ? 'wanted' : '';
+      html += `<button class="card ${st}" data-id="${r.id}">
+        <div class="pic">${r.image_path ? `<img loading="lazy" src="${img(r.image_path)}" alt="${esc(r.figure_name)}">` : '<span class="noimg">No picture</span>'}
+          ${r.is_secret ? '<span class="badge">SECRET</span>' : ''}
+          ${st ? `<span class="state ${st}">${st === 'owned' ? 'OWNED' : 'WANTED'}</span>` : ''}
+        </div>
+        <div class="info"><b>${esc(r.figure_name)}</b><small>${esc(r.collection_name)}</small></div></button>`;
+    }
+    html += '</div></section>';
+  }
+  $('main').innerHTML = html;
+}
+
+async function setStatus(id, status) {
+  const row = rows.find(r => r.id === id); if (!row) return;
+  const before = row.status;
+  row.status = status === 'none' ? null : status; render();
+  try {
+    let r;
+    if (status === 'none') {
+      r = await fetch(`${SUPABASE_URL}/rest/v1/owned?figure_id=eq.${id}`, { method: 'DELETE', headers: HEAD });
+    } else {
+      r = await fetch(`${SUPABASE_URL}/rest/v1/owned`, { method: 'POST',
+        headers: { ...HEAD, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({ figure_id: id, status }) });
+    }
+    if (!r.ok) throw new Error(r.status);
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(rows)); } catch {}
+  } catch { row.status = before; render(); alert('Could not save. Check your connection and try again.'); }
+}
+
+$('q').addEventListener('input', e => { query = e.target.value; render(); });
+$('chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
+  render();
+});
+$('main').addEventListener('click', e => {
+  const c = e.target.closest('.card'); if (!c) return;
+  current = rows.find(r => r.id === c.dataset.id);
+  $('sheetName').textContent = current.figure_name;
+  $('sheetSub').textContent = current.collection_name + (current.is_secret ? ' · Secret' : '');
+  $('sheet').showModal();
+});
+$('sheet').addEventListener('click', e => {
+  const a = e.target.closest('button')?.dataset.a;
+  if (e.target === $('sheet') || a === 'close') return $('sheet').close();
+  if (a && current) { setStatus(current.id, a); $('sheet').close(); }
+});
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+load();
+</script>
+</body>
+</html>
