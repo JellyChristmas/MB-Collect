@@ -22,7 +22,10 @@
     font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   header { position: sticky; top: 0; z-index: 5; background: var(--bg);
     padding: calc(env(safe-area-inset-top) + 10px) 12px 8px; border-bottom: 1px solid var(--line); }
-  h1 { margin: 0 0 8px; font-size: 20px; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin: 0 0 8px; }
+  h1 { margin: 0; font-size: 20px; }
+  .signout { border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 6px 12px; font-size: 13px; }
   .search { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line);
     background: var(--card); color: var(--text); font-size: 16px; }
   .search:focus { outline: 2px solid var(--accent); }
@@ -66,11 +69,46 @@
   .info b { display: block; font-size: 15px; }
   .info small { color: var(--muted); font-size: 12px; }
   .msg { text-align: center; color: var(--muted); padding: 40px 16px; }
+
+  /* Sign-in screen */
+  #auth { display: none; min-height: 100vh; padding: calc(env(safe-area-inset-top) + 48px) 20px 24px; max-width: 420px; margin: 0 auto; }
+  body:not(.authed) #auth { display: block; }
+  body:not(.authed) header, body:not(.authed) main { display: none; }
+  #auth h1 { font-size: 26px; margin-bottom: 4px; }
+  #auth p.sub { color: var(--muted); margin: 0 0 20px; }
+  #auth label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  #auth input { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); font-size: 16px; }
+  #auth input:focus { outline: 2px solid var(--accent); }
+  .btn { width: 100%; margin-top: 14px; padding: 13px; border-radius: 12px; border: 1px solid var(--accent);
+    font-size: 16px; font-weight: 600; background: var(--accent); color: #1f1b2e; }
+  .btn.alt { background: transparent; color: var(--accent); margin-top: 10px; }
+  .btn:disabled { opacity: .5; }
+  #authmsg { min-height: 22px; margin-top: 14px; font-size: 14px; color: var(--wanted); }
+  #authmsg.ok { color: var(--owned); }
 </style>
 </head>
 <body>
-<header>
+
+<section id="auth">
   <h1>MB Collect</h1>
+  <p class="sub">Sign in with your username and PIN to see your own lists.</p>
+  <form id="authform">
+    <label for="email">Username</label>
+    <input id="email" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" required>
+    <label for="password">PIN (4 to 8 digits)</label>
+    <input id="password" type="password" autocomplete="current-password" inputmode="numeric" pattern="[0-9]*" maxlength="8" required>
+    <button id="signin" class="btn" type="submit">Sign in</button>
+    <button id="signup" class="btn alt" type="button">Create account</button>
+  </form>
+  <div id="authmsg" role="status"></div>
+</section>
+
+<header>
+  <div class="top">
+    <h1>MB Collect</h1>
+    <button id="signout" class="signout" type="button">Sign out</button>
+  </div>
   <div class="searchbox">
     <input id="q" class="search" type="search" placeholder="Search a figure or a collection" autocomplete="off">
     <button id="clear" class="clear" type="button" aria-label="Clear search" hidden>
@@ -88,30 +126,131 @@
 </header>
 <main id="main"><div class="msg">Loading…</div></main>
 
-
 <script src="config.js"></script>
 <script>
 const { SUPABASE_URL, SUPABASE_ANON_KEY } = window.APP_CONFIG;
-const HEAD = { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY };
 const img = p => p ? `${SUPABASE_URL}/storage/v1/object/public/figure-images/${p}` : '';
-const CACHE_KEY = 'mbcollect_rows_v1';
-
-let rows = [], filter = 'all', query = '';
+const SESSION_KEY = 'mbcollect_session';
+const VIEW_KEY = 'mbcollect_view';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-let saves = 0, lastLoad = 0, swReg = null;
+let rows = [], filter = 'all', query = '';
+let saves = 0, lastLoad = 0, swReg = null, pendingReload = false;
 
+// ---------- Sign-in (Supabase Auth over plain fetch) ----------
+function readSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; } }
+let session = readSession();
+function writeSession(s) {
+  session = s;
+  try { s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); } catch {}
+}
+const cacheKey = () => 'mbcollect_rows_v2_' + session.user.id; // each person gets their own offline copy
+
+async function authCall(path, body, bearer) {
+  const headers = { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' };
+  if (bearer) headers.Authorization = 'Bearer ' + bearer;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { method: 'POST', headers, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(data.msg || data.error_description || data.message || ('Error ' + r.status));
+    e.status = r.status; throw e;
+  }
+  return data;
+}
+const sessionFrom = d => ({
+  access_token: d.access_token, refresh_token: d.refresh_token,
+  expires_at: d.expires_at || Math.floor(Date.now() / 1000) + d.expires_in,
+  user: { id: d.user.id, email: d.user.email, name: (d.user.email || '').split('@')[0] },
+});
+
+let refreshing = null;
+function refreshSession() {
+  if (!session) return Promise.resolve(false);
+  if (!refreshing) {
+    refreshing = authCall('token?grant_type=refresh_token', { refresh_token: session.refresh_token })
+      .then(d => { writeSession(sessionFrom(d)); return true; })
+      .catch(e => { if (e.status >= 400 && e.status < 500) { showSignedOut(); return false; } throw e; })
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+async function token() {
+  if (!session) return null;
+  if (session.expires_at - 60 < Date.now() / 1000) { try { await refreshSession(); } catch {} }
+  return session?.access_token || null;
+}
+
+// Every database call goes through here so it carries the signed-in person's token.
+async function api(path, opts = {}, retry = true) {
+  const t = await token();
+  if (!t) throw new Error('signed out');
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...opts, cache: 'no-store',
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
+  if (r.status === 401 && retry && await refreshSession()) return api(path, opts, false);
+  return r;
+}
+
+function showSignedOut() {
+  if (session) { try { localStorage.removeItem(cacheKey()); } catch {} }
+  writeSession(null);
+  rows = [];
+  document.body.classList.remove('authed');
+  $('password').value = '';
+}
+function startApp() {
+  document.body.classList.add('authed');
+  restoreView();
+  $('main').innerHTML = '<div class="msg">Loading…</div>';
+  load();
+}
+
+function authMsg(text, ok) { $('authmsg').textContent = text || ''; $('authmsg').className = ok ? 'ok' : ''; }
+// Supabase needs an email and a 6+ character password, so the username and PIN are turned into those behind the scenes.
+// Nobody is emailed anything.
+const LOGIN_DOMAIN = 'mbcollect.app';
+const toEmail = u => u + '@' + LOGIN_DOMAIN;
+const toPassword = pin => 'pin-' + pin;
+async function doAuth(create) {
+  const username = $('email').value.trim().toLowerCase(), pin = $('password').value;
+  if (!/^[a-z0-9._-]{3,20}$/.test(username)) { authMsg('Username: 3 to 20 letters, numbers, dot, dash or underscore.'); return; }
+  if (!/^[0-9]{4,8}$/.test(pin)) { authMsg('PIN: 4 to 8 digits.'); return; }
+  const email = toEmail(username), password = toPassword(pin);
+  $('signin').disabled = $('signup').disabled = true; authMsg('');
+  try {
+    const d = create ? await authCall('signup', { email, password })
+                     : await authCall('token?grant_type=password', { email, password });
+    if (d.access_token) { writeSession(sessionFrom(d)); $('password').value = ''; startApp(); }
+    else authMsg('Account created but not signed in. In Supabase, turn off "Confirm email", then sign in.');
+  } catch (e) {
+    const m = e.message || '';
+    authMsg(!e.status ? 'Could not reach the server. Check your connection.'
+      : /invalid login/i.test(m) ? 'Wrong username or PIN.'
+      : /already (registered|exists)/i.test(m) ? 'That username is taken.'
+      : m);
+  } finally { $('signin').disabled = $('signup').disabled = false; }
+}
+$('authform').addEventListener('submit', e => { e.preventDefault(); doAuth(false); });
+$('signup').addEventListener('click', () => doAuth(true));
+$('signout').addEventListener('click', async () => {
+  const t = session?.access_token;
+  showSignedOut();
+  if (t) authCall('logout', {}, t).catch(() => {});
+});
+
+// ---------- Collection ----------
 async function load(silent) {
+  if (!session) return;
   lastLoad = Date.now();
   try {
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/figure_search?select=*&order=collection_name.asc,sort_order.asc`, { headers: HEAD, cache: 'no-store' });
+    const r = await api('figure_search?select=*&order=collection_name.asc,sort_order.asc');
     if (!r.ok) throw new Error(r.status);
     rows = await r.json();
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(rows)); } catch {}
+    try { localStorage.setItem(cacheKey(), JSON.stringify(rows)); } catch {}
   } catch (e) {
+    if (!session) return;
     if (silent && rows.length) return; // quiet refresh failed: keep what is on screen
-    try { rows = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch { rows = []; }
+    try { rows = JSON.parse(localStorage.getItem(cacheKey()) || '[]'); } catch { rows = []; }
     if (!rows.length) { $('main').innerHTML = '<div class="msg">Could not load your collection. Check your connection and the keys in config.js.</div>'; return; }
   }
   render();
@@ -164,21 +303,22 @@ async function setStatus(id, status) {
   try {
     let r;
     if (status === 'none') {
-      r = await fetch(`${SUPABASE_URL}/rest/v1/owned?figure_id=eq.${id}`, { method: 'DELETE', headers: HEAD });
+      r = await api(`owned?figure_id=eq.${id}`, { method: 'DELETE' });
     } else {
-      r = await fetch(`${SUPABASE_URL}/rest/v1/owned`, { method: 'POST',
-        headers: { ...HEAD, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
+      // No on_conflict given: the database uses the table's own key, so this works before and after per-person lists.
+      r = await api('owned', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
         body: JSON.stringify({ figure_id: id, status }) });
     }
     if (!r.ok) throw new Error(r.status);
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(rows)); } catch {}
-  } catch { row.status = before; render(); alert('Could not save. Check your connection and try again.'); }
-  finally { saves--; }
+    try { localStorage.setItem(cacheKey(), JSON.stringify(rows)); } catch {}
+  } catch { if (session) { row.status = before; render(); alert('Could not save. Check your connection and try again.'); } }
+  finally { saves--; if (!saves && pendingReload) location.reload(); }
 }
 
-// Refresh whenever the app is opened or comes back to the front.
+// ---------- Refresh whenever the app is opened or comes back to the front ----------
 function refresh() {
-  if (saves > 0 || Date.now() - lastLoad < 3000) return;
+  if (!session || saves > 0 || Date.now() - lastLoad < 3000) return;
   load(true);
   swReg?.update().catch(() => {});
 }
@@ -186,13 +326,24 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pageshow', e => { if (e.persisted) refresh(); });
 window.addEventListener('online', refresh);
 
-$('q').addEventListener('input', e => { query = e.target.value; $('clear').hidden = !query; render(); });
+// Keep the search and filter if the page reloads for a new version.
+function saveView() { try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ query, filter })); } catch {} }
+function restoreView() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null');
+    if (v) { query = v.query || ''; filter = v.filter || 'all'; }
+  } catch {}
+  $('q').value = query; $('clear').hidden = !query;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.f === filter));
+}
+
+$('q').addEventListener('input', e => { query = e.target.value; $('clear').hidden = !query; saveView(); render(); });
 $('clear').addEventListener('click', () => {
-  $('q').value = ''; query = ''; $('clear').hidden = true; render(); $('q').focus();
+  $('q').value = ''; query = ''; $('clear').hidden = true; saveView(); render(); $('q').focus();
 });
 $('chips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
-  filter = b.dataset.f;
+  filter = b.dataset.f; saveView();
   document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
   render();
 });
@@ -206,11 +357,19 @@ $('main').addEventListener('click', e => {
 
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
-  // A newer version of the app was installed: reload once to use it.
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) location.reload(); });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { swReg = r; }).catch(() => {});
+  // A newer version of the app was installed: reload once to use it, without cutting off a save or someone typing.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    if (!session && ($('email').value || $('password').value)) return; // applies on next open
+    saveView();
+    if (saves > 0) { pendingReload = true; return; }
+    location.reload();
+  });
 }
-load();
+
+try { localStorage.removeItem('mbcollect_rows_v1'); } catch {} // old shared copy from before sign-in
+if (session) startApp();
 </script>
 </body>
 </html>

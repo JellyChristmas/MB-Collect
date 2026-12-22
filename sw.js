@@ -1,5 +1,6 @@
 // Caches the app shell and your figure pictures so the app opens fast and works offline.
-const SHELL = 'mbcollect-shell-v1';
+// App files are network-first, so a new version shows up as soon as you open the app online.
+const SHELL = 'mbcollect-shell-v2';
 const IMAGES = 'mbcollect-images-v1';
 const FILES = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
@@ -29,13 +30,15 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Database calls: always live, the app has its own fallback copy.
-  if (url.pathname.includes('/rest/v1/')) return;
+  // Database and sign-in calls: always live, the app has its own fallback copy.
+  if (url.pathname.includes('/rest/v1/') || url.pathname.includes('/auth/v1/')) return;
 
-  // App files: network first so updates show up, cache as fallback.
-  e.respondWith(fetch(e.request).then(res => {
-    const copy = res.clone();
-    caches.open(SHELL).then(c => c.put(e.request, copy));
+  // Only handle this app's own files.
+  if (url.origin !== self.location.origin) return;
+
+  // App files: network first (skipping the browser's own HTTP cache) so updates show up right away.
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(res => {
+    if (res.ok) { const copy = res.clone(); caches.open(SHELL).then(c => c.put(e.request, copy)); }
     return res;
   }).catch(() => caches.match(e.request)));
 });
