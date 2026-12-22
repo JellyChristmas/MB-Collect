@@ -70,6 +70,23 @@
   .info small { color: var(--muted); font-size: 12px; }
   .msg { text-align: center; color: var(--muted); padding: 40px 16px; }
 
+  .who { margin-top: 4px; font-size: 12px; line-height: 1.3; }
+  .who.w { color: var(--wanted); } .who.o { color: var(--owned); }
+  .chip.person { margin-top: 8px; }
+  .chip.person[hidden] { display: none; }
+  #sheet { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; }
+  #sheet[hidden] { display: none; }
+  .sheetbox { width: 100%; max-width: 520px; margin: 0 auto; background: var(--card); border-radius: 18px 18px 0 0;
+    padding: 16px 16px calc(env(safe-area-inset-bottom) + 20px); max-height: 85vh; overflow-y: auto; }
+  .sheethead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sheethead b { font-size: 18px; }
+  .sheetbox h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .row input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--accent); flex: none; }
+  .mini { border: 1px solid var(--accent); background: transparent; color: var(--accent); border-radius: 999px; padding: 6px 12px; font-size: 13px; margin-left: 6px; }
+  .mini:disabled { border-color: var(--line); color: var(--muted); }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+
   /* Sign-in screen */
   #auth { display: none; min-height: 100vh; padding: calc(env(safe-area-inset-top) + 48px) 20px 24px; max-width: 420px; margin: 0 auto; }
   body:not(.authed) #auth { display: block; }
@@ -107,7 +124,7 @@
 <header>
   <div class="top">
     <h1>MB Collect</h1>
-    <button id="signout" class="signout" type="button">Sign out</button>
+    <button id="settings" class="signout" type="button">Settings</button>
   </div>
   <div class="searchbox">
     <input id="q" class="search" type="search" placeholder="Search a figure or a collection" autocomplete="off">
@@ -120,11 +137,20 @@
     <button class="chip" data-f="owned">Owned</button>
     <button class="chip" data-f="missing">Missing</button>
     <button class="chip" data-f="wanted">Wanted</button>
+    <button class="chip" data-f="others">Others want</button>
     <button class="chip" data-f="secret">Secrets</button>
   </div>
+  <button id="personchip" class="chip on person" type="button" hidden></button>
   <p class="stats" id="stats"></p>
 </header>
 <main id="main"><div class="msg">Loading…</div></main>
+
+<div id="sheet" hidden>
+  <div class="sheetbox" role="dialog" aria-label="Settings">
+    <div class="sheethead"><b>Settings</b><button id="sheetclose" class="signout" type="button">Close</button></div>
+    <div id="sheetbody"></div>
+  </div>
+</div>
 
 <script src="config.js"></script>
 <script>
@@ -137,6 +163,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 
 let rows = [], filter = 'all', query = '';
 let saves = 0, lastLoad = 0, swReg = null, pendingReload = false;
+let profiles = [], byFig = new Map(), person = null, settingsOpen = false;
 
 // ---------- Sign-in (Supabase Auth over plain fetch) ----------
 function readSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; } }
@@ -194,7 +221,8 @@ async function api(path, opts = {}, retry = true) {
 function showSignedOut() {
   if (session) { try { localStorage.removeItem(cacheKey()); } catch {} }
   writeSession(null);
-  rows = [];
+  rows = []; profiles = []; byFig = new Map(); person = null; settingsOpen = false;
+  $('sheet').hidden = true; updatePerson();
   document.body.classList.remove('authed');
   $('password').value = '';
 }
@@ -232,11 +260,11 @@ async function doAuth(create) {
 }
 $('authform').addEventListener('submit', e => { e.preventDefault(); doAuth(false); });
 $('signup').addEventListener('click', () => doAuth(true));
-$('signout').addEventListener('click', async () => {
+function doSignOut() {
   const t = session?.access_token;
   showSignedOut();
   if (t) authCall('logout', {}, t).catch(() => {});
-});
+}
 
 // ---------- Collection ----------
 async function load(silent) {
@@ -254,18 +282,49 @@ async function load(silent) {
     if (!rows.length) { $('main').innerHTML = '<div class="msg">Could not load your collection. Check your connection and the keys in config.js.</div>'; return; }
   }
   render();
+  loadPeople().then(() => { if (session) { render(); renderSettings(); } });
 }
+
+// Other people's shared lists. Small (figure, status, name only); if it fails, the app just shows what it had.
+async function loadPeople() {
+  try {
+    const me = session.user.id;
+    const [p, o] = await Promise.all([
+      api('profiles?select=user_id,username,share_wanted,share_owned&order=username.asc'),
+      api(`owned?select=figure_id,status,user_id,profiles(username)&user_id=neq.${me}`),
+    ]);
+    if (!p.ok || !o.ok) return;
+    profiles = await p.json();
+    const map = new Map();
+    for (const x of await o.json()) {
+      if (!map.has(x.figure_id)) map.set(x.figure_id, []);
+      map.get(x.figure_id).push({ user_id: x.user_id, status: x.status, name: x.profiles?.username || 'someone' });
+    }
+    byFig = map;
+  } catch {}
+}
+const myProfile = () => profiles.find(p => p.user_id === session?.user.id);
 
 function visible() {
   const q = query.trim().toLowerCase();
   return rows.filter(r => {
     if (q && !(r.figure_name.toLowerCase().includes(q) || r.collection_name.toLowerCase().includes(q))) return false;
+    if (person && !(byFig.get(r.id) || []).some(x => x.user_id === person.id && x.status === person.kind)) return false;
     if (filter === 'owned') return r.status === 'owned';
     if (filter === 'missing') return r.status !== 'owned';
     if (filter === 'wanted') return r.status === 'wanted';
     if (filter === 'secret') return r.is_secret;
+    if (filter === 'others') return (byFig.get(r.id) || []).some(x => x.status === 'wanted');
     return true;
   });
+}
+
+function whoHtml(id) {
+  const l = byFig.get(id); if (!l) return '';
+  const w = l.filter(x => x.status === 'wanted').map(x => esc(x.name));
+  const o = l.filter(x => x.status === 'owned').map(x => esc(x.name));
+  return (w.length ? `<div class="who w">♥ ${w.join(', ')} want${w.length === 1 ? 's' : ''} this</div>` : '')
+       + (o.length ? `<div class="who o">✓ ${o.join(', ')} ${o.length === 1 ? 'has' : 'have'} this</div>` : '');
 }
 
 function render() {
@@ -288,7 +347,7 @@ function render() {
           ${st !== 'owned' ? `<button class="act heart ${st === 'wanted' ? 'on' : ''}" data-a="wanted" aria-label="Want ${esc(r.figure_name)}" aria-pressed="${st === 'wanted'}"><svg viewBox="0 0 24 24"><path d="M12 21s-7-4.6-9.5-9A5.5 5.5 0 0 1 12 6.5 5.5 5.5 0 0 1 21.5 12c-2.5 4.4-9.5 9-9.5 9z"/></svg></button>` : ''}
           <button class="act check ${st === 'owned' ? 'on' : ''}" data-a="owned" aria-label="Own ${esc(r.figure_name)}" aria-pressed="${st === 'owned'}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
         </div>
-        <div class="info"><b>${esc(r.figure_name)}</b><small>${esc(r.collection_name)}</small></div></div>`;
+        <div class="info"><b>${esc(r.figure_name)}</b><small>${esc(r.collection_name)}</small>${whoHtml(r.id)}</div></div>`;
     }
     html += '</div></section>';
   }
@@ -315,6 +374,55 @@ async function setStatus(id, status) {
   } catch { if (session) { row.status = before; render(); alert('Could not save. Check your connection and try again.'); } }
   finally { saves--; if (!saves && pendingReload) location.reload(); }
 }
+
+// ---------- Settings and other people ----------
+function updatePerson() {
+  const b = $('personchip');
+  b.hidden = !person;
+  if (person) b.textContent = `${person.name}'s ${person.kind} list  ✕`;
+}
+function renderSettings() {
+  if (!settingsOpen) return;
+  const me = myProfile();
+  const others = profiles.filter(p => p.user_id !== session.user.id);
+  let h = `<p class="hint">Signed in as <b>${esc(session.user.name || '')}</b></p><h3>Sharing</h3>`;
+  if (me) {
+    h += `<label class="row"><span>Share my wanted list</span><input type="checkbox" data-k="share_wanted" ${me.share_wanted ? 'checked' : ''}></label>
+          <label class="row"><span>Share my owned list</span><input type="checkbox" data-k="share_owned" ${me.share_owned ? 'checked' : ''}></label>
+          <p class="hint">Other people who sign in can see lists you share. Turn either off to keep it private.</p>`;
+  } else h += '<p class="hint">Settings are not available right now.</p>';
+  h += '<h3>People</h3>';
+  if (!others.length) h += '<p class="hint">No one else has signed up yet.</p>';
+  for (const p of others) {
+    h += `<div class="row"><span>${esc(p.username)}</span><span>
+      <button class="mini" data-uid="${p.user_id}" data-kind="wanted" ${p.share_wanted ? '' : 'disabled'}>${p.share_wanted ? 'Wanted' : 'Wanted: private'}</button>
+      <button class="mini" data-uid="${p.user_id}" data-kind="owned" ${p.share_owned ? '' : 'disabled'}>${p.share_owned ? 'Owned' : 'Owned: private'}</button></span></div>`;
+  }
+  h += '<button class="btn alt" type="button" data-a="signout">Sign out</button>';
+  $('sheetbody').innerHTML = h;
+}
+function openSettings(open) { settingsOpen = open; $('sheet').hidden = !open; renderSettings(); }
+async function setShare(key, val) {
+  const p = myProfile(); if (!p) return;
+  const before = p[key]; p[key] = val; renderSettings();
+  try {
+    const r = await api(`profiles?user_id=eq.${session.user.id}`, { method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify({ [key]: val }) });
+    if (!r.ok) throw new Error(r.status);
+  } catch { if (session) { p[key] = before; renderSettings(); alert('Could not save that setting. Try again.'); } }
+}
+$('settings').addEventListener('click', () => openSettings(true));
+$('sheetclose').addEventListener('click', () => openSettings(false));
+$('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') openSettings(false); });
+$('sheetbody').addEventListener('change', e => { const k = e.target.dataset.k; if (k) setShare(k, e.target.checked); });
+$('sheetbody').addEventListener('click', e => {
+  if (e.target.closest('[data-a="signout"]')) { doSignOut(); return; }
+  const b = e.target.closest('[data-uid]'); if (!b || b.disabled) return;
+  const p = profiles.find(x => x.user_id === b.dataset.uid); if (!p) return;
+  person = { id: p.user_id, name: p.username, kind: b.dataset.kind };
+  updatePerson(); openSettings(false); render();
+});
+$('personchip').addEventListener('click', () => { person = null; updatePerson(); render(); });
 
 // ---------- Refresh whenever the app is opened or comes back to the front ----------
 function refresh() {
